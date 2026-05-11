@@ -14,5 +14,13 @@ git init
 git add README.md
 git commit -m "first commit"
 git branch -M main
-git remote add origin git@github.com:bppbendcemb/employeecard-go.git
+git remote add origin https://github.com/bppbendcemb/employeecard-go.git
 git push -u origin main
+
+git rm --cached go1.20.14.windows-amd64.msi
+
+git rm --cached winlibs-i686-posix-dwarf-gcc-14.3.0-mingw-w64msvcrt-12.0.0-r1.7z
+
+git rm --cached acsunidrv-windows-installer-4.4.2.1-20251211.zip
+
+git rm --cached NFCCard.exe
