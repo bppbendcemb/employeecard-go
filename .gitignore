@@ -1,0 +1,21 @@
+# binaries
+*.exe
+*.dll
+
+# archives
+*.zip
+*.7z
+*.rar
+
+# installer
+*.msi
+
+# logs
+*.log
+
+# vscode
+.vscode/
+
+# build
+dist/
+build/
