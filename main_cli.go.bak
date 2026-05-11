@@ -1,0 +1,89 @@
+package main
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/ebfe/scard"
+)
+
+func main() {
+	fmt.Println("[LOG] โปรแกรมเริ่มทำงาน --- JuristicCloud NFC Manager (Golang Version) ---")
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println("[PANIC] พบข้อผิดพลาดร้ายแรง:", r)
+			fmt.Println("กด Enter เพื่อออก...")
+			fmt.Scanln()
+		}
+		fmt.Println("[LOG] โปรแกรมจบการทำงาน กด Enter เพื่อออก...")
+		fmt.Scanln()
+	}()
+
+	// 1. สร้าง Context เพื่อคุยกับระบบ Smart Card ของ Windows
+	ctx, err := scard.EstablishContext()
+	if err != nil {
+		fmt.Println("[ERROR] เกิดข้อผิดพลาดในการเชื่อมต่อระบบ Smart Card:", err)
+		panic(err)
+	}
+	defer ctx.Release()
+
+	for {
+		// 2. ค้นหารายชื่อเครื่องอ่านบัตรที่เสียบอยู๋
+		readers, err := ctx.ListReaders()
+		if err != nil {
+			fmt.Printf("[WARN] ไม่พบเครื่องอ่านบัตร กรุณาเสียบเครื่องอ่าน ACR1252U...\nError: %v\n", err)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		if len(readers) > 0 {
+			readerName := readers[0]
+			fmt.Printf("[LOG] เครื่องที่พบ: %s          ", readerName)
+
+			// 3. พยายามเชื่อมต่อกับบัตร (Connect)
+			card, err := ctx.Connect(readerName, scard.ShareShared, scard.ProtocolAny)
+			if err != nil {
+				fmt.Printf("[ERROR] เกิดข้อผิดพลาดในการเชื่อมต่อบัตร: %v\n", err)
+				time.Sleep(500 * time.Millisecond)
+				continue
+			}
+
+			// 4. ส่งคำสั่ง Get UID (FF CA 00 00 00)
+			// APDU command สำหรับ Mifare UID
+			var getUID = []byte{0xff, 0xca, 0x00, 0x00, 0x00}
+			response, err := card.Transmit(getUID)
+
+			if err == nil && len(response) >= 2 {
+				// response 2 byte สุดท้ายคือ Status Word (เช่น 90 00 คือสำเร็จ)
+				uid := response[:len(response)-2]
+				fmt.Printf("[SUCCESS] พบ UID บัตร: %X\n", uid)
+				fmt.Println("[LOG] กรุณานำบัตรออกเพื่อรออ่านใบถัดไป...")
+
+				// รอจนกว่าจะมีการดึงบัตรออก เพื่อไม่ให้มันอ่านซ้ำรัวๆ
+				waitForCardRemoval(ctx, readerName)
+			} else if err != nil {
+				fmt.Printf("[ERROR] เกิดข้อผิดพลาดในการอ่าน UID: %v\n", err)
+			}
+
+			card.Disconnect(scard.LeaveCard)
+		}
+		time.Sleep(1 * time.Second)
+	}
+
+	fmt.Println("โปรแกรมจบการทำงาน กด Enter เพื่อออก...")
+	fmt.Scanln()
+}
+
+// ฟังก์ชันรอจนกว่าจะดึงบัตรออก
+func waitForCardRemoval(ctx *scard.Context, readerName string) {
+	rs := make([]scard.ReaderState, 1)
+	rs[0].Reader = readerName
+	rs[0].CurrentState = scard.StatePresent
+
+	for {
+		ctx.GetStatusChange(rs, 1000)
+		if rs[0].EventState&scard.StateEmpty != 0 {
+			break
+		}
+	}
+}
