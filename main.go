@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/csv"
+	"encoding/hex"
 	"fmt"
 	"image/color"
+	"math/big"
 	"os"
 	"strings"
 	"sync"
@@ -19,7 +22,7 @@ import (
 
 const (
 	appVersion   = "v1.0.0"
-	companyName  = "BENDCEMB Co., Ltd."
+	companyName  = "BenCloud Co., Ltd."
 	contactEmail = "bendcemb@gmail.com"
 	phoneNumber  = "091-825-3266"
 )
@@ -43,14 +46,14 @@ func main() {
 	myApp := app.New()
 	myApp.Settings().SetTheme(theme.DarkTheme())
 
-	window := myApp.NewWindow("BEN NFC Manager " + appVersion)
+	window := myApp.NewWindow("Mifare Card Manager" + appVersion + " | " + companyName)
 	window.Resize(fyne.NewSize(900, 700))
 
 	// =========================
 	// TITLE
 	// =========================
 	title := canvas.NewText(
-		"BEN NFC Manager",
+		"Mifare Card Manager",
 		color.White,
 	)
 
@@ -83,8 +86,28 @@ func main() {
 		Bold: true,
 	}
 
+	serialLabel := canvas.NewText(
+		"Serial number: -",
+		color.White,
+	)
+	serialLabel.TextSize = 20
+	serialLabel.Alignment = fyne.TextAlignCenter
+	serialLabel.TextStyle = fyne.TextStyle{
+		Bold: true,
+	}
+
+	cardIDLabel := canvas.NewText(
+		"Card ID: -",
+		color.White,
+	)
+	cardIDLabel.TextSize = 20
+	cardIDLabel.Alignment = fyne.TextAlignCenter
+	cardIDLabel.TextStyle = fyne.TextStyle{
+		Bold: true,
+	}
+
 	infoLabel := canvas.NewText(
-		"Version: " + appVersion + " | Contact: " + contactEmail + " | Company: " + companyName + " | Phone: " + phoneNumber,
+		"Version: "+appVersion+" | Contact: "+contactEmail+" | Company: "+companyName+" | Phone: "+phoneNumber,
 		color.White,
 	)
 	infoLabel.TextSize = 14
@@ -119,20 +142,15 @@ func main() {
 	)
 
 	appendLog := func(msg string) {
-
 		timestamp := time.Now().Format("15:04:05")
-
 		oldText := logArea.Text()
-
 		newText := fmt.Sprintf(
 			"[%s] %s\n%s",
 			timestamp,
 			msg,
 			oldText,
 		)
-
 		logArea.SetText(newText)
-
 		logArea.SetStyleRange(
 			0,
 			0,
@@ -150,13 +168,41 @@ func main() {
 		)
 	}
 
+	saveToCSV := func(timestamp, uid, serial, block1Text string) {
+		dateStr := time.Now().Format("2006-01-02")
+		filename := "output-" + dateStr + ".csv"
+		fileInfo, _ := os.Stat(filename)
+		file, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		if err != nil {
+			appendLog("CSV open error: " + err.Error())
+			return
+		}
+		defer file.Close()
+		writer := csv.NewWriter(file)
+		defer writer.Flush()
+
+		// Write header if file is empty
+		if fileInfo == nil || fileInfo.Size() == 0 {
+			header := []string{"Timestamp", "UID", "Serial Number", "Card ID"}
+			if err := writer.Write(header); err != nil {
+				appendLog("CSV header write error: " + err.Error())
+				return
+			}
+		}
+
+		record := []string{timestamp, uid, serial, block1Text}
+		if err := writer.Write(record); err != nil {
+			appendLog("CSV write error: " + err.Error())
+		}
+	}
+
 	// =========================
 	// BLOCK1 ENTRY
 	// =========================
 	block1Entry := widget.NewMultiLineEntry()
 
 	block1Entry.SetPlaceHolder(
-		"Enter Block1 data...",
+		"Enter data (max 16 chars, numbers only)",
 	)
 
 	block1Entry.Wrapping = fyne.TextWrapWord
@@ -180,7 +226,7 @@ func main() {
 	var writeBlock1Btn *widget.Button
 
 	writeBlock1Btn = widget.NewButton(
-		"Write Block1",
+		"Write",
 		func() {
 
 			data := strings.TrimRight(block1Entry.Text, "\n")
@@ -209,7 +255,7 @@ func main() {
 			}
 
 			if err := authenticateBlock(card, 1); err != nil {
-				appendLog("Auth Block1 Error: " + err.Error())
+				appendLog("Auth Card ID Error: " + err.Error())
 				return
 			}
 
@@ -224,16 +270,29 @@ func main() {
 
 			resp, err := card.Transmit(writeBlock)
 			if err != nil {
-				appendLog("Write Block1 Error: " + err.Error())
+				appendLog("Write Card ID Error: " + err.Error())
 				return
 			}
 
 			if len(resp) < 2 || resp[len(resp)-2] != 0x90 || resp[len(resp)-1] != 0x00 {
-				appendLog("Write Block1 failed: invalid response")
+				appendLog("Write Card ID failed: invalid response")
 				return
 			}
 
-			appendLog("Write Block1: " + data)
+			appendLog("New Card ID: " + data)
+			// Save to CSV เฉพาะตอน write สำเร็จ
+			now := time.Now().Format("2006-01-02 15:04:05")
+			uid := "-"
+			cardLock.Lock()
+			if currentCard != nil {
+				uid = strings.TrimPrefix(uidLabel.Text, "UID: ")
+			}
+			cardLock.Unlock()
+			serial := "-"
+			if currentCard != nil {
+				serial = strings.TrimPrefix(serialLabel.Text, "Serial number: ")
+			}
+			saveToCSV(now, uid, serial, data)
 		},
 	)
 
@@ -271,7 +330,7 @@ func main() {
 
 			if err != nil || len(readers) == 0 {
 
-statusLabel.Text = "No card reader found"
+				statusLabel.Text = "No card reader found"
 				statusLabel.Refresh()
 
 				time.Sleep(2 * time.Second)
@@ -322,16 +381,13 @@ statusLabel.Text = "No card reader found"
 				uidLabel.Text = "UID: " + uid
 				uidLabel.Refresh()
 
+				serial := uidToSerial(uid)
+				serialLabel.Text = "Serial number: " + serial
+				serialLabel.Refresh()
+
 				appendLog(
-					"Card read success UID: " + uid,
+					"UID: " + uid + " | Serial: " + serial,
 				)
-
-				// MOCK BLOCK1
-				// block1 := "11 22 33 44 55 66 77 88"
-
-				// appendLog(
-				// 	"Block1: " + block1,
-				// )
 
 				// =========================
 				// AUTH BLOCK 1
@@ -409,37 +465,46 @@ statusLabel.Text = "No card reader found"
 				blockData := blockResp[:16]
 
 				// HEX
-				blockHex := fmt.Sprintf("% X", blockData)
+				// blockHex := fmt.Sprintf("% X", blockData)
 
 				// TEXT
 				blockText := strings.TrimRight(string(blockData), "\x00")
 
-				appendLog(
-					"Block1 HEX: " + blockHex,
-				)
+				// appendLog(
+				// 	"Block1 HEX: " + blockHex,
+				// )
 
 				appendLog(
-					"Block1 TEXT: " + blockText,
+					"Card ID: " + blockText,
 				)
+
+				cardIDLabel.Text = "Card ID: " + blockText
+				cardIDLabel.Refresh()
 
 				block1Entry.SetText(blockText)
+
+				// ...ไม่ต้อง save csv ตอน read...
 
 				waitForRemoval(
 					ctx,
 					readerName,
 				)
 
-uidLabel.Text = "UID: -"
-			uidLabel.Refresh()
+				uidLabel.Text = "UID: -"
+				uidLabel.Refresh()
+				serialLabel.Text = "Serial number: -"
+				serialLabel.Refresh()
+				cardIDLabel.Text = "Card ID: -"
+				cardIDLabel.Refresh()
+
+				cardLock.Lock()
+				currentCard = nil
+				cardLock.Unlock()
+
+				card.Disconnect(
+					scard.LeaveCard,
+				)
 			}
-
-			cardLock.Lock()
-			currentCard = nil
-			cardLock.Unlock()
-
-			card.Disconnect(
-				scard.LeaveCard,
-			)
 		}
 	}()
 
@@ -454,7 +519,7 @@ uidLabel.Text = "UID: -"
 	)
 
 	entryTitle := widget.NewLabelWithStyle(
-		"Block1 Data",
+		"Input Data",
 		fyne.TextAlignLeading,
 		fyne.TextStyle{
 			Bold: true,
@@ -477,6 +542,8 @@ uidLabel.Text = "UID: -"
 		widget.NewSeparator(),
 		statusLabel,
 		uidLabel,
+		serialLabel,
+		cardIDLabel,
 	)
 
 	controlSection := container.NewVBox(
@@ -489,7 +556,6 @@ uidLabel.Text = "UID: -"
 		infoLabel,
 		nil,
 		nil,
-
 		container.NewVBox(
 
 			controlSection,
@@ -513,6 +579,25 @@ uidLabel.Text = "UID: -"
 	)
 
 	window.ShowAndRun()
+}
+
+func uidToSerial(uid string) string {
+	if uid == "" {
+		return "-"
+	}
+
+	data, err := hex.DecodeString(uid)
+	if err != nil || len(data) == 0 {
+		return "-"
+	}
+
+	reversed := make([]byte, len(data))
+	for i := range data {
+		reversed[i] = data[len(data)-1-i]
+	}
+
+	serialValue := new(big.Int).SetBytes(reversed)
+	return serialValue.String()
 }
 
 func waitForRemoval(
